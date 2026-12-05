@@ -17,16 +17,18 @@ It explains how to read the app's log, what the Lapy grant does to `/app0` and
 `/download0`, which libc calls end the process, how to write under `/data`, and
 how to deploy. Each rule says whether this app saw it or Playden did.
 
-## Where things stand (2026-11-27)
+## Where things stand (2026-12-05)
 
 Runs on the console (13.60): elevation, the probe, volume sizes, the volume
-list (mounted drives only), scans of Internal, M.2 and `/data`, the cache,
+list (mounted drives only), scans of Internal, M.2, USB and `/data`, the cache,
 Explore, title names and icons, 60 fps at 4K, and collect and delete: plain
 folders, PS5/PS4 uninstalls, ShadowMountPlus games with their source, Playden
-games (runs 1-4 in `docs/plans/collect-delete.md`). Not yet checked on the console:
-scanning a USB drive, reading a USB drive's label from its raw device (`volume_label` in
-`posix_filesystem.cpp`; the log line `volume <path> label` says what happened), the Volumes
-screen noticing drives plugged in and pulled out, the console fonts for other scripts, and whether the
+games (runs 1-4 in `docs/plans/collect-delete.md`). USB drive labels and serials
+are read from the raw device (`volume_id` in `posix_filesystem.cpp`): the open is
+refused to the app's user and succeeds raised; the log line `volume <path> label`
+says what happened. A drive plugged in while the Volumes screen is up appears.
+Not yet checked on the console: a drive pulled out, a drive swapped for another
+in the same port, the console fonts for other scripts, and whether the
 "System & hidden" total adds up exactly. There is no music: the tracks and
 `snd0.at9` were removed on purpose; the UI sound effects stay.
 
