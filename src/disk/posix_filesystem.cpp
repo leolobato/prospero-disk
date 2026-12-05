@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "disk/filesystem.hpp"
+#include "disk/volume_label.hpp"
 
 #include <cerrno>
 #include <cstdio>
@@ -16,7 +17,9 @@
 #else
 #include <sys/statvfs.h>
 #endif
+#include <string>
 #include <unistd.h>
+#include <vector>
 
 #if defined(__PROSPERO__)
 extern "C" int sceKernelDlsym(int module, const char *name, void **address);
@@ -224,6 +227,93 @@ class PosixFileSystem final : public FileSystem
         // Linux's statfs has no mount name; st_dev tells mounts apart there.
         (void)path;
         (void)out;
+        return false;
+#endif
+    }
+
+    // statfs names the device a drive is mounted from; the label is read from
+    // the device's first sectors, read-only. A raw device takes only whole
+    // sectors, so every read is rounded out to 4 KiB (a multiple of 512).
+    bool volume_label(const std::string &path, std::string *out, std::string *note) const override
+    {
+#if defined(__PROSPERO__)
+        if (!allow_space_)
+        {
+            *note = "not elevated";
+            return false;
+        }
+        const Fstatfs query = resolved_fstatfs();
+        if (query == nullptr)
+        {
+            *note = "no _fstatfs";
+            return false;
+        }
+        const int dir = open(path.c_str(), O_RDONLY | O_DIRECTORY);
+        if (dir < 0)
+        {
+            const int error = errno;
+            *note = "open folder errno " + std::to_string(error);
+            errno = error;
+            return false;
+        }
+        struct statfs info;
+        std::memset(&info, 0, sizeof info);
+        const bool ok = query(dir, &info) == 0;
+        close(dir);
+        if (!ok)
+        {
+            const int error = errno;
+            *note = "_fstatfs errno " + std::to_string(error);
+            errno = error;
+            return false;
+        }
+        info.f_mntfromname[sizeof info.f_mntfromname - 1] = 0;
+        info.f_fstypename[sizeof info.f_fstypename - 1] = 0;
+        const std::string device = info.f_mntfromname;
+        *note = "from " + device + " type " + info.f_fstypename;
+        if (!device.starts_with("/dev/"))
+        {
+            errno = 0;
+            return false;
+        }
+        const int fd = open(device.c_str(), O_RDONLY);
+        if (fd < 0)
+        {
+            const int error = errno;
+            *note += ", open errno " + std::to_string(error);
+            errno = error;
+            return false;
+        }
+        int read_error = 0;
+        const ByteReader raw = [fd, &read_error](std::uint64_t offset, std::size_t size,
+                                                 std::vector<std::uint8_t> *bytes)
+        {
+            bytes->assign(size, 0);
+            const ssize_t got = pread(fd, bytes->data(), size, static_cast<off_t>(offset));
+            if (got <= 0)
+            {
+                read_error = got < 0 ? errno : 0;
+                bytes->clear();
+                return false;
+            }
+            bytes->resize(static_cast<std::size_t>(got));
+            return true;
+        };
+        *out = read_volume_label(aligned_reader(raw, 4096));
+        close(fd);
+        if (read_error != 0)
+            *note += ", read errno " + std::to_string(read_error);
+        else if (out->empty())
+            *note += ", no label";
+        // A refused read is asked again raised, as a refused open is.
+        errno = out->empty() ? read_error : 0;
+        return !out->empty();
+#else
+        // On a PC the volumes are plain folders.
+        (void)path;
+        (void)out;
+        *note = "not a console";
+        errno = 0;
         return false;
 #endif
     }

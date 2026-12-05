@@ -192,7 +192,8 @@ std::vector<VolumeSpec> console_volume_specs()
     return specs;
 }
 
-std::vector<Volume> detect_volumes(const FileSystem &fs, const std::vector<VolumeSpec> &specs)
+std::vector<Volume> detect_volumes(const FileSystem &fs, const std::vector<VolumeSpec> &specs,
+                                   const Privileged &privileged)
 {
     std::vector<Volume> out;
     std::vector<Entry> entries;
@@ -206,7 +207,33 @@ std::vector<Volume> detect_volumes(const FileSystem &fs, const std::vector<Volum
         Volume v;
         v.spec = spec;
         v.has_space = fs.space(spec.path, &v.space);
+        // Only USB drives: the console formats Internal and M.2 itself, and
+        // gives them no name a person chose.
+        if (spec.kind == VolumeKind::usb && !fs.volume_label(spec.path, &v.label, &v.label_note))
+        {
+            const int refused = errno;
+            if ((refused == EACCES || refused == EPERM) && privileged)
+            {
+                std::string note = "euid not raised";
+                const bool ok =
+                    privileged([&] { return fs.volume_label(spec.path, &v.label, &note); });
+                v.label_note += ok ? "; raised: ok" : "; raised: " + note;
+            }
+        }
         out.push_back(v);
+    }
+    return out;
+}
+
+std::vector<Mounted> mounted_volumes(const FileSystem &fs, const std::vector<VolumeSpec> &specs)
+{
+    std::vector<Mounted> out;
+    for (const VolumeSpec &spec : specs)
+    {
+        Entry self;
+        if (!fs.stat(spec.path, &self) || !is_mounted(fs, spec))
+            continue;
+        out.push_back({spec.key, self.device});
     }
     return out;
 }
@@ -450,6 +477,22 @@ Environment make_environment()
     env.protection = console_protection(env.specs, env.playden_titles, sources, copies);
     if (env.elevation.granted)
     {
+        {
+            const FileSystem *rules_fs = env.fs.get();
+            const Privileged raised = env.privileged;
+            const std::vector<VolumeSpec> specs = env.specs;
+            const std::map<std::string, std::string> titles = env.playden_titles;
+            env.reread_protection = [rules_fs, raised, specs, titles, app_roots]
+            {
+                std::vector<std::string> games = {"/data/playden-games"};
+                for (const VolumeSpec &spec : specs)
+                    if (spec.path != "/user")
+                        games.push_back(spec.path + "/playden-games");
+                return console_protection(specs, titles,
+                                          read_shadowmount_sources(*rules_fs, raised, app_roots),
+                                          read_playden_copies(*rules_fs, raised, games));
+            };
+        }
         TitleRemoverConfig remover;
         remover.payload = "/data/homebrew/PPSA93475/title-remover.elf";
         remover.send = send_to_payload_loader;

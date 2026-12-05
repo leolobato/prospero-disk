@@ -90,6 +90,8 @@ class TitleLoader
     std::vector<TitleInfo> poll();
     // Blocks until every request so far is answered; for tests.
     void wait_idle();
+    // Nothing queued and nothing being read (answers may wait in poll()).
+    bool idle();
 
   private:
     void run();

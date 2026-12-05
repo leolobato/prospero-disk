@@ -24,7 +24,9 @@ list (mounted drives only), scans of Internal, M.2 and `/data`, the cache,
 Explore, title names and icons, 60 fps at 4K, and collect and delete: plain
 folders, PS5/PS4 uninstalls, ShadowMountPlus games with their source, Playden
 games (runs 1-4 in `docs/plans/collect-delete.md`). Not yet checked on the console:
-scanning a USB drive, the console fonts for other scripts, and whether the
+scanning a USB drive, reading a USB drive's label from its raw device (`volume_label` in
+`posix_filesystem.cpp`; the log line `volume <path> label` says what happened), the Volumes
+screen noticing drives plugged in and pulled out, the console fonts for other scripts, and whether the
 "System & hidden" total adds up exactly. There is no music: the tracks and
 `snd0.at9` were removed on purpose; the UI sound effects stay.
 

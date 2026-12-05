@@ -79,6 +79,16 @@ class FileSystem
         (void)out;
         return false;
     }
+    // The label of the drive mounted at path (disk/volume_label.hpp), read
+    // from its raw device. False with a reason in note when it can't be read;
+    // errno is then the reason open or read failed (EACCES: try raised).
+    virtual bool volume_label(const std::string &path, std::string *out, std::string *note) const
+    {
+        (void)path;
+        (void)out;
+        *note = "not supported here";
+        return false;
+    }
     // Moves an entry within one file system (rename), never over another.
     virtual bool move(const std::string &from, const std::string &to, int *error) const
     {
@@ -125,6 +135,10 @@ std::unique_ptr<FileSystem> make_posix_filesystem(bool allow_space = true,
 // same picture on every run however fast the PC is. It can remove entries:
 // they leave its tree, and the space they used is free again.
 std::unique_ptr<FileSystem> make_fixture_filesystem(double folders_per_second = 0.0);
+
+// Plugs the fixture's USB drive in or pulls it out, for every fixture at
+// once: tests of drives coming and going. It starts plugged in.
+void set_fixture_usb_connected(bool connected);
 
 // The fixture's two volumes: an internal drive and a USB drive.
 inline constexpr const char *kFixtureRoot = "/fixture/user";

@@ -23,6 +23,7 @@
 #include "disk/sunburst.hpp"
 #include "disk/titles.hpp"
 #include "disk/volumes.hpp"
+#include "platform/ps5/system.hpp"
 #include "ui/components/button.hpp"
 #include "ui/components/dialog.hpp"
 #include "ui/components/hold_button.hpp"
@@ -457,15 +458,11 @@ class Disk final : public app::Concept
         hold_.set_bounds({1460.0f - 56.0f - 420.0f, 740.0f - 44.0f - 72.0f, 420.0f, 72.0f});
         hold_fade_.snap(0.0f);
 
-        for (const dk::Volume &v : dk::detect_volumes(*env_.fs, env_.specs))
-        {
-            VolumeState state;
-            state.volume = v;
-            if (!env_.cache_dir.empty())
-                state.cached =
-                    dk::read_cache_info(dk::cache_path(env_.cache_dir, v.spec.key), &state.info);
-            volumes_.push_back(std::move(state));
-        }
+        // Before any scanner or deleter thread: a label refused to the app's
+        // user is read again with the euid raised.
+        for (const dk::Volume &v : dk::detect_volumes(*env_.fs, env_.specs, env_.privileged))
+            volumes_.push_back(volume_state(v));
+        mounted_ = dk::mounted_volumes(*env_.fs, env_.specs);
         refresh_volume_list();
         burst_.snap(1.0f);
     }
@@ -516,6 +513,7 @@ class Disk final : public app::Concept
         env_.fs->advance(static_cast<double>(dt));
         poll_jobs(feedback);
         poll_titles();
+        poll_mounts(dt);
 
         // While deleting the app is held: only Stop reaches it.
         if (screen_ == Screen::deleting)
@@ -671,6 +669,130 @@ class Disk final : public app::Concept
     }
 
     // ------------------------------------------------------------ volumes
+
+    VolumeState volume_state(const dk::Volume &v) const
+    {
+        if (v.spec.kind == dk::VolumeKind::usb)
+            sys::log("[HUI] volume %s label \"%s\" (%s)", v.spec.path.c_str(), v.label.c_str(),
+                     v.label_note.c_str());
+        VolumeState state;
+        state.volume = v;
+        if (!env_.cache_dir.empty())
+            state.cached =
+                dk::read_cache_info(dk::cache_path(env_.cache_dir, v.spec.key), &state.info);
+        // The cache is per port: a scan of another drive that was in this USB
+        // port is not this drive's. A different capacity gives it away.
+        if (state.cached && v.spec.kind == dk::VolumeKind::usb && v.has_space &&
+            state.info.space.total != v.space.total)
+            state.cached = false;
+        return state;
+    }
+
+    // Drives plugged in or pulled out, looked for every two seconds while
+    // the Volumes screen is up with nothing over it and no job running:
+    // every other screen holds an index into volumes_, and reading a new
+    // drive's label may raise the euid, which must not happen while another
+    // thread writes files.
+    void poll_mounts(float dt)
+    {
+        mount_poll_ += dt;
+        if (mount_poll_ < 2.0f || screen_ != Screen::volumes || dialog_.is_open() || hold_open_ ||
+            drawer_.is_open() || menu_.is_open() || load_ || save_ || !pending_saves_.empty())
+            return;
+        mount_poll_ = 0.0f;
+        const std::vector<dk::Mounted> now = dk::mounted_volumes(*env_.fs, env_.specs);
+        if (now == mounted_)
+            return;
+        const auto mounted_before = [this](const dk::Mounted &m)
+        { return std::find(mounted_.begin(), mounted_.end(), m) != mounted_.end(); };
+        const auto listed = [this](const std::string &key)
+        {
+            return std::any_of(volumes_.begin(), volumes_.end(),
+                               [&](const VolumeState &v) { return v.volume.spec.key == key; });
+        };
+        // New or replaced drives, and mounted ones a failed listing left out.
+        std::vector<dk::VolumeSpec> fresh;
+        for (const dk::VolumeSpec &spec : env_.specs)
+            for (const dk::Mounted &m : now)
+                if (m.key == spec.key && (!mounted_before(m) || !listed(m.key)))
+                    fresh.push_back(spec);
+        // The title thread may be opening a file: no euid raise under it.
+        const dk::Privileged raise = titles_.idle() ? env_.privileged : dk::Privileged{};
+        std::vector<dk::Volume> detected = dk::detect_volumes(*env_.fs, fresh, raise);
+
+        // Collected paths on a drive that left, or was swapped for another in
+        // the same port, would name the new drive's files: drop them.
+        std::vector<std::string> gone_roots;
+        for (const VolumeState &old : volumes_)
+            if (std::none_of(now.begin(), now.end(), [&](const dk::Mounted &n)
+                             { return n.key == old.volume.spec.key && mounted_before(n); }))
+                gone_roots.push_back(old.volume.spec.path);
+        const auto on_gone = [&](const std::string &path)
+        {
+            return std::any_of(gone_roots.begin(), gone_roots.end(), [&](const std::string &root)
+                               { return dk::path_within(path, root); });
+        };
+        const std::size_t collected = collection_.size();
+        collection_.retain(
+            [&](dk::CollectedItem &item)
+            {
+                return !on_gone(item.path) && !on_gone(item.key) &&
+                       std::none_of(item.then_delete.begin(), item.then_delete.end(), on_gone);
+            });
+        if (env_.reread_protection)
+            env_.protection = env_.reread_protection();
+
+        const int focus = volume_list_.focus();
+        const std::string focused = focus >= 0 && static_cast<std::size_t>(focus) < volumes_.size()
+                                        ? volumes_[static_cast<std::size_t>(focus)].volume.spec.key
+                                        : std::string();
+        std::vector<std::string> removed;
+        for (const VolumeState &old : volumes_)
+            if (std::none_of(now.begin(), now.end(),
+                             [&](const dk::Mounted &n) { return n.key == old.volume.spec.key; }))
+                removed.push_back(old.volume.spec.name);
+        std::vector<VolumeState> next;
+        std::vector<std::string> added;
+        for (const dk::VolumeSpec &spec : env_.specs)
+        {
+            const auto m = std::find_if(now.begin(), now.end(),
+                                        [&](const dk::Mounted &n) { return n.key == spec.key; });
+            if (m == now.end())
+                continue;
+            if (mounted_before(*m))
+            {
+                for (VolumeState &old : volumes_)
+                    if (old.volume.spec.key == spec.key)
+                        next.push_back(std::move(old));
+                continue;
+            }
+            for (const dk::Volume &v : detected)
+                if (v.spec.key == spec.key)
+                {
+                    next.push_back(volume_state(v));
+                    added.push_back(v.label.empty() ? v.spec.name : v.spec.name + kDot + v.label);
+                }
+        }
+        volumes_ = std::move(next);
+        mounted_ = now;
+        refresh_volume_list();
+        for (std::size_t i = 0; i < volumes_.size(); ++i)
+            if (volumes_[i].volume.spec.key == focused)
+                volume_list_.set_focus(static_cast<int>(i));
+        for (const std::string &name : added)
+        {
+            sys::log("[HUI] volume connected: %s", name.c_str());
+            toasts_.push(ui::StatusKind::info, name + " connected.");
+        }
+        for (const std::string &name : removed)
+        {
+            sys::log("[HUI] volume removed: %s", name.c_str());
+            toasts_.push(ui::StatusKind::info, name + " removed.");
+        }
+        if (collection_.size() != collected)
+            toasts_.push(ui::StatusKind::warning,
+                         "Items collected from a drive that changed were put back.");
+    }
 
     void refresh_volume_list()
     {
@@ -1050,6 +1172,14 @@ class Disk final : public app::Concept
     }
 
     // --------------------------------------------------------- collection
+
+    // Where a volume is, for a person: its label beside its mount point
+    // ("BACKUP · /mnt/usb1"), or the mount point alone.
+    static std::string where(const VolumeState &v)
+    {
+        return v.volume.label.empty() ? v.volume.spec.path
+                                      : v.volume.label + kDot + v.volume.spec.path;
+    }
 
     // The name a drive goes by: the volume whose key it is ("Internal").
     std::string drive_name(const std::string &drive) const
@@ -1553,6 +1683,19 @@ class Disk final : public app::Concept
                          feedback);
             return;
         }
+        // A drive plugged in, pulled out or swapped since the Volumes screen
+        // last looked: collected paths may now name another drive's files.
+        if (dk::mounted_volumes(*env_.fs, env_.specs) != mounted_)
+        {
+            ask_ = Ask::result;
+            dialog_.open({ui::StatusKind::warning,
+                          "Nothing was deleted",
+                          "A drive was plugged in or pulled out. Go back to the volumes, check "
+                          "what is collected, and delete again.",
+                          {{"OK", ui::ButtonKind::primary}}},
+                         feedback);
+            return;
+        }
         delete_return_ = screen_;
         centre_path_.clear();
         focus_path_.clear();
@@ -1892,7 +2035,7 @@ class Disk final : public app::Concept
     {
         const VolumeState &v = volumes_[current_volume_];
         const dk::Node &root = v.tree->node(v.tree->root());
-        std::string body = v.volume.spec.name + " (" + v.volume.spec.path + ")\n";
+        std::string body = v.volume.spec.name + " (" + where(v) + ")\n";
         if (v.partial)
             body += "Partial scan: cancelled before it finished, not cached.\n";
         else
@@ -2013,10 +2156,11 @@ class Disk final : public app::Concept
         ui::text(list, context_.fonts.semibold, v.volume.spec.name, row.x + 124, row.y + 54, 34,
                  kInk);
         const float name_w = context_.fonts.semibold.measure(v.volume.spec.name, 34);
+        // The drive's own label, when it has one, says more than its kind.
         const std::string kind = kind_label(v.volume.spec.kind);
-        ui::text(list, context_.fonts.regular,
-                 kind == v.volume.spec.name ? v.volume.spec.path : kind + kDot + v.volume.spec.path,
-                 row.x + 144 + name_w, row.y + 54, 24, kFaint);
+        const std::string detail = !v.volume.label.empty()      ? where(v)
+                                   : kind == v.volume.spec.name ? v.volume.spec.path
+                                                                : kind + kDot + v.volume.spec.path;
 
         std::string status = "Not scanned";
         if (v.tree && v.partial)
@@ -2025,6 +2169,12 @@ class Disk final : public app::Concept
             status = "Scanned " + dk::format_age(wall_seconds() - v.info.scanned_at);
         ui::text(list, context_.fonts.regular, status, row.x + row.w - 36, row.y + 54, 24,
                  v.tree || v.cached ? kMuted : kFaint, gfx::Align::right);
+        const float detail_x = row.x + 144 + name_w;
+        const float detail_w =
+            row.x + row.w - 36 - context_.fonts.regular.measure(status, 24) - 32 - detail_x;
+        ui::text(list, context_.fonts.regular,
+                 context_.fonts.regular.font->fit(detail, 24, std::max(detail_w, 0.0f)), detail_x,
+                 row.y + 54, 24, kFaint);
 
         if (!v.volume.has_space)
         {
@@ -2169,7 +2319,7 @@ class Disk final : public app::Concept
         gfx::DrawList &list = canvas.list;
         const VolumeState &v = volumes_[scanning_volume_];
         const dk::ScanProgress p = scanner_.progress();
-        draw_title(list, "Scanning " + v.volume.spec.name, v.volume.spec.path);
+        draw_title(list, "Scanning " + v.volume.spec.name, where(v));
 
         constexpr float cx = 540.0f;
         constexpr float cy = 600.0f;
@@ -2369,8 +2519,10 @@ class Disk final : public app::Concept
         gfx::DrawList &list = canvas.list;
         const VolumeState &v = volumes_[current_volume_];
 
-        // Header: volume, its size and its statfs bar.
+        // Header: volume, its label, its size and its statfs bar.
         std::string title = v.volume.spec.name;
+        if (!v.volume.label.empty())
+            title += kDot + v.volume.label;
         if (v.volume.has_space)
             title += kDot + dk::format_bytes(v.volume.space.total);
         ui::text(list, context_.fonts.display, title, kMargin, 110, 46, kInk);
@@ -2627,6 +2779,8 @@ class Disk final : public app::Concept
     std::string last_error_;
 
     Screen screen_ = Screen::volumes;
+    std::vector<dk::Mounted> mounted_; // what poll_mounts saw last
+    float mount_poll_ = 0.0f;          // seconds since it looked
     std::size_t current_volume_ = 0;
     std::size_t scanning_volume_ = 0;
     std::size_t loading_volume_ = 0;

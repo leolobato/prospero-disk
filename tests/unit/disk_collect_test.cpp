@@ -4,6 +4,7 @@
 
 #include "concept_fixture.hpp"
 #include "concepts/concepts.hpp"
+#include "disk/filesystem.hpp"
 
 #include <chrono>
 #include <set>
@@ -169,6 +170,24 @@ TEST_F(DiskCollect, HoldingTwoSecondsDeletesAndShowsTheResult)
     // The collection is empty again.
     send(*design_, press(Action::r3), 0.3f);
     EXPECT_TRUE(played(Cue::error));
+}
+
+TEST_F(DiskCollect, ADriveChangeBeforeTheHoldDeletesNothing)
+{
+    collect_download();
+    open_hold();
+    // The USB drive is pulled out while Explore is up: the Volumes screen
+    // never saw it go, so the deletion must refuse rather than start.
+    hui::disk::set_fixture_usb_connected(false);
+    const std::set<Cue> cues = hold(action_bit(Action::confirm), 2.3f);
+    hui::disk::set_fixture_usb_connected(true);
+    EXPECT_EQ(cues.count(Cue::modal_open), 1u); // "Nothing was deleted"
+    settle(1.0f);
+    expect_drawable(*design_);
+    send(*design_, press(Action::confirm), 0.5f); // OK
+    // Still collected: a deletion would have emptied the collection.
+    send(*design_, press(Action::r3), 0.3f);
+    EXPECT_TRUE(played(Cue::modal_open));
 }
 
 TEST_F(DiskCollect, RescanAfterADeletionRebuildsTheView)

@@ -7,6 +7,7 @@
 #include "disk/png.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -82,6 +83,16 @@ constexpr FakeTitle kTitles[] = {
      0xeab308},
 };
 
+// Whether the fixture's USB drive is plugged in: set_fixture_usb_connected.
+std::atomic<bool> g_usb_connected{true};
+
+bool unplugged(const std::string &path)
+{
+    const std::string usb = kFixtureUsbRoot;
+    return !g_usb_connected.load() &&
+           (path == usb || path.compare(0, usb.size() + 1, usb + "/") == 0);
+}
+
 class FixtureFileSystem final : public FileSystem
 {
   public:
@@ -138,6 +149,11 @@ class FixtureFileSystem final : public FileSystem
             budget_ = budget_ >= 1.0 ? budget_ - 1.0 : 0.0;
         }
         out->clear();
+        if (unplugged(path))
+        {
+            *error = ENOENT;
+            return false;
+        }
         std::lock_guard<std::mutex> data(data_mutex_);
         if (unreadable_.count(path) != 0)
         {
@@ -156,6 +172,11 @@ class FixtureFileSystem final : public FileSystem
 
     bool stat(const std::string &path, Entry *out) const override
     {
+        if (unplugged(path))
+        {
+            errno = ENOENT;
+            return false;
+        }
         std::lock_guard<std::mutex> data(data_mutex_);
         if (path == kFixtureRoot || path == kFixtureUsbRoot)
         {
@@ -192,6 +213,19 @@ class FixtureFileSystem final : public FileSystem
         *out = e.device == 3   ? kFixtureUsbRoot
                : e.device == 2 ? "/fixture/user/mnt_other"
                                : kFixtureRoot;
+        return true;
+    }
+
+    // The fixture's USB drive has a name, so the preview shows one.
+    bool volume_label(const std::string &path, std::string *out, std::string *note) const override
+    {
+        errno = 0;
+        if (path != kFixtureUsbRoot)
+        {
+            *note = "no label";
+            return false;
+        }
+        *out = "BACKUP DRIVE";
         return true;
     }
 
@@ -606,6 +640,11 @@ class FixtureFileSystem final : public FileSystem
 std::unique_ptr<FileSystem> make_fixture_filesystem(double folders_per_second)
 {
     return std::make_unique<FixtureFileSystem>(folders_per_second);
+}
+
+void set_fixture_usb_connected(bool connected)
+{
+    g_usb_connected.store(connected);
 }
 
 } // namespace hui::disk

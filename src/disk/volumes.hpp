@@ -48,6 +48,8 @@ struct Volume
     VolumeSpec spec;
     SpaceInfo space;
     bool has_space = false; // statfs answered
+    std::string label;      // the drive's own name ("BACKUP"); "" when unknown
+    std::string label_note; // why there is no label, for the log
 };
 
 // The candidates on a console (PRD F1). Which are real is decided by
@@ -55,8 +57,25 @@ struct Volume
 // otherwise.
 std::vector<VolumeSpec> console_volume_specs();
 
-// Keeps the candidates whose folder can be listed, with their space.
-std::vector<Volume> detect_volumes(const FileSystem &fs, const std::vector<VolumeSpec> &specs);
+// Keeps the candidates whose folder can be listed, with their space and,
+// for USB drives, their label. A label refused to the app's user is read
+// again through privileged, so call it while no other thread writes files.
+std::vector<Volume> detect_volumes(const FileSystem &fs, const std::vector<VolumeSpec> &specs,
+                                   const Privileged &privileged = {});
+
+// A volume that is mounted now, with its mount's device number: a drive
+// swapped for another in the same port between two looks shows as a new
+// device.
+struct Mounted
+{
+    std::string key;
+    std::uint64_t device = 0;
+    bool operator==(const Mounted &) const = default;
+};
+
+// Which candidates are mounted, by lstat alone: cheap enough to ask every few
+// seconds for drives being plugged in and pulled out.
+std::vector<Mounted> mounted_volumes(const FileSystem &fs, const std::vector<VolumeSpec> &specs);
 
 // Scanner threads for a kind of volume (PRD 7.3).
 int default_threads(VolumeKind kind);
@@ -78,7 +97,10 @@ struct Environment
     // Playden's games: install id (steam-2610) -> its PS5 title (FAKE78024).
     std::map<std::string, std::string> playden_titles;
     ProtectionRules protection; // what may be collected (docs/plans/collect-delete.md)
-    Privileged privileged;      // raises the euid for one removal; empty off the console
+    // The rules again, read now: a drive plugged in later may hold a second
+    // copy of a title (read_playden_copies). Empty where they can't change.
+    std::function<ProtectionRules()> reread_protection;
+    Privileged privileged; // raises the euid for one removal; empty off the console
     // Uninstalls collected games: the payload on a PS5, a stand-in on the
     // fixture, none for folders on a PC.
     std::shared_ptr<TitleRemover> remover;

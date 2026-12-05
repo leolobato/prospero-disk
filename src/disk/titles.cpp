@@ -501,6 +501,12 @@ void TitleLoader::wait_idle()
     cv_.wait(lock, [this] { return queue_.empty() && !working_; });
 }
 
+bool TitleLoader::idle()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return queue_.empty() && !working_;
+}
+
 void TitleLoader::run()
 {
     for (;;)
