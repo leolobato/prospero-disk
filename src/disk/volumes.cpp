@@ -196,11 +196,10 @@ std::vector<Volume> detect_volumes(const FileSystem &fs, const std::vector<Volum
                                    const Privileged &privileged)
 {
     std::vector<Volume> out;
-    std::vector<Entry> entries;
     for (const VolumeSpec &spec : specs)
     {
         int error = 0;
-        if (!fs.list(spec.path, &entries, &error))
+        if (!fs.can_open(spec.path, &error))
             continue;
         if (!is_mounted(fs, spec))
             continue;
@@ -209,20 +208,31 @@ std::vector<Volume> detect_volumes(const FileSystem &fs, const std::vector<Volum
         v.has_space = fs.space(spec.path, &v.space);
         // Only USB drives: the console formats Internal and M.2 itself, and
         // gives them no name a person chose.
-        if (spec.kind == VolumeKind::usb && !fs.volume_label(spec.path, &v.label, &v.label_note))
+        VolumeId id;
+        if (spec.kind == VolumeKind::usb && !fs.volume_id(spec.path, &id, &v.label_note))
         {
             const int refused = errno;
             if ((refused == EACCES || refused == EPERM) && privileged)
             {
                 std::string note = "euid not raised";
-                const bool ok =
-                    privileged([&] { return fs.volume_label(spec.path, &v.label, &note); });
+                const bool ok = privileged([&] { return fs.volume_id(spec.path, &id, &note); });
                 v.label_note += ok ? "; raised: ok" : "; raised: " + note;
             }
         }
+        v.label = id.label;
+        v.serial = id.serial;
         out.push_back(v);
     }
     return out;
+}
+
+bool cache_matches(const Volume &v, const CacheInfo &info)
+{
+    if (v.spec.kind != VolumeKind::usb)
+        return true;
+    if (v.has_space && info.space.total != v.space.total)
+        return false;
+    return v.serial == 0 || info.volume_serial == 0 || v.serial == info.volume_serial;
 }
 
 std::vector<Mounted> mounted_volumes(const FileSystem &fs, const std::vector<VolumeSpec> &specs)

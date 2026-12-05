@@ -16,7 +16,8 @@ namespace hui::disk
 {
 
 inline constexpr std::uint32_t kCacheMagic = 0x4b534450; // "PDSK", little endian
-inline constexpr std::uint32_t kCacheVersion = 1;
+// 2 added the drive's serial; files of version 1 are still read, with none.
+inline constexpr std::uint32_t kCacheVersion = 2;
 
 struct CacheInfo
 {
@@ -24,7 +25,8 @@ struct CacheInfo
     SpaceInfo space;             // statfs at scan time
     std::int64_t scanned_at = 0; // seconds since the epoch
     std::uint64_t duration_ms = 0;
-    std::uint64_t unreadable = 0; // folders that could not be read
+    std::uint64_t unreadable = 0;    // folders that could not be read
+    std::uint32_t volume_serial = 0; // of the drive scanned (Volume::serial); 0 unknown
 };
 
 struct CachedScan

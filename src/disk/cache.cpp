@@ -31,8 +31,28 @@ struct Header
     std::uint64_t unreadable;
     std::uint32_t key_size;
     std::uint32_t node_size;
+    // Version 2 on; a version 1 file ends its header before these.
+    std::uint32_t serial;
+    std::uint32_t reserved;
 };
-static_assert(sizeof(Header) == 80, "the cache header has no padding");
+static_assert(sizeof(Header) == 88, "the cache header has no padding");
+
+constexpr std::size_t kHeaderV1 = 80;
+
+// The header's size for its version, 0 when the version isn't one this app reads.
+std::size_t header_size(std::uint32_t version)
+{
+    return version == kCacheVersion ? sizeof(Header) : version == 1 ? kHeaderV1 : 0;
+}
+
+void fill_info(const Header &h, CacheInfo *out)
+{
+    out->space = {h.total, h.used, h.free};
+    out->scanned_at = h.scanned_at;
+    out->duration_ms = h.duration_ms;
+    out->unreadable = h.unreadable;
+    out->volume_serial = h.version == 1 ? 0 : h.serial;
+}
 
 constexpr std::uint64_t kMaxNodes = 64ull << 20; // far above any real volume
 
@@ -58,6 +78,7 @@ std::string encode_cache(const CacheInfo &info, const Tree &tree)
     h.unreadable = info.unreadable;
     h.key_size = static_cast<std::uint32_t>(info.volume_key.size());
     h.node_size = sizeof(Node);
+    h.serial = info.volume_serial;
 
     std::string out;
     out.reserve(sizeof h + info.volume_key.size() + tree.nodes().size() * sizeof(Node) +
@@ -74,16 +95,19 @@ std::string encode_cache(const CacheInfo &info, const Tree &tree)
 bool decode_cache(std::string_view bytes, CachedScan *out)
 {
     Header h{};
-    if (bytes.size() < sizeof h + 4)
+    if (bytes.size() < kHeaderV1 + 4)
         return false;
-    std::memcpy(&h, bytes.data(), sizeof h);
-    if (h.magic != kCacheMagic || h.version != kCacheVersion || h.node_size != sizeof(Node))
+    std::memcpy(&h, bytes.data(), kHeaderV1);
+    const std::size_t head = header_size(h.version);
+    if (h.magic != kCacheMagic || head == 0 || h.node_size != sizeof(Node) ||
+        bytes.size() < head + 4)
         return false;
+    std::memcpy(&h, bytes.data(), head);
     if (h.node_count == 0 || h.node_count > kMaxNodes || h.pool_size > (1ull << 32) ||
         h.key_size > 256)
         return false;
     const std::uint64_t expected =
-        sizeof h + h.key_size + h.node_count * sizeof(Node) + h.pool_size + 4;
+        head + h.key_size + h.node_count * sizeof(Node) + h.pool_size + 4;
     if (bytes.size() != expected)
         return false;
     std::uint32_t crc = 0;
@@ -91,7 +115,7 @@ bool decode_cache(std::string_view bytes, CachedScan *out)
     if (crc != save::crc32(bytes.substr(0, bytes.size() - 4)))
         return false;
 
-    std::size_t at = sizeof h;
+    std::size_t at = head;
     CachedScan scan;
     scan.info.volume_key.assign(bytes.substr(at, h.key_size));
     at += h.key_size;
@@ -103,10 +127,7 @@ bool decode_cache(std::string_view bytes, CachedScan *out)
     auto tree = std::make_unique<Tree>();
     if (!tree->adopt(std::move(nodes), std::move(pool)))
         return false;
-    scan.info.space = {h.total, h.used, h.free};
-    scan.info.scanned_at = h.scanned_at;
-    scan.info.duration_ms = h.duration_ms;
-    scan.info.unreadable = h.unreadable;
+    fill_info(h, &scan.info);
     scan.tree = std::move(tree);
     *out = std::move(scan);
     return true;
@@ -119,17 +140,18 @@ bool read_cache_info(const std::string &path, CacheInfo *out)
         return false;
     Header h{};
     char key[256];
-    bool ok = std::fread(&h, sizeof h, 1, file) == 1 && h.magic == kCacheMagic &&
-              h.version == kCacheVersion && h.key_size <= sizeof key &&
-              (h.key_size == 0 || std::fread(key, h.key_size, 1, file) == 1);
+    bool ok = std::fread(&h, kHeaderV1, 1, file) == 1 && h.magic == kCacheMagic &&
+              header_size(h.version) != 0;
+    ok = ok && (header_size(h.version) == kHeaderV1 ||
+                std::fread(reinterpret_cast<char *>(&h) + kHeaderV1,
+                           header_size(h.version) - kHeaderV1, 1, file) == 1);
+    ok = ok && h.key_size <= sizeof key &&
+         (h.key_size == 0 || std::fread(key, h.key_size, 1, file) == 1);
     std::fclose(file);
     if (!ok)
         return false;
     out->volume_key.assign(key, h.key_size);
-    out->space = {h.total, h.used, h.free};
-    out->scanned_at = h.scanned_at;
-    out->duration_ms = h.duration_ms;
-    out->unreadable = h.unreadable;
+    fill_info(h, out);
     return true;
 }
 

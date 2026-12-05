@@ -60,10 +60,12 @@ Image exfat_image(const std::u16string &label)
     Image b(kExfatRoot + 4096, 0);
     b[0] = 0xeb;
     put_text(b, 3, "EXFAT   ");
-    put32(b, 88, 64); // cluster heap offset, in sectors
-    put32(b, 96, 4);  // first cluster of the root folder
-    b[108] = 9;       // 512-byte sectors
-    b[109] = 3;       // 8 sectors per cluster
+    put32(b, 80, 24);          // FAT offset, in sectors
+    put32(b, 88, 64);          // cluster heap offset, in sectors
+    put32(b, 100, 0x5eed1234); // volume serial number
+    put32(b, 96, 4);           // first cluster of the root folder
+    b[108] = 9;                // 512-byte sectors
+    b[109] = 3;                // 8 sectors per cluster
     b[510] = 0x55;
     b[511] = 0xaa;
     // An allocation bitmap entry first, as formatters write it, then the label.
@@ -91,6 +93,7 @@ Image fat32_image(const char *boot_label, const char *root_label)
     put32(b, 36, 100);
     put32(b, 44, 2);
     b[66] = 0x29;
+    put32(b, 67, 0xfa7032aa); // volume serial number
     put_text(b, 71, boot_label);
     put_text(b, 82, "FAT32   ");
     b[510] = 0x55;
@@ -183,9 +186,80 @@ TEST(DiskVolumeLabel, Fat16RootFolderLabel)
     put_text(b, 54, "FAT     "); // the plain type string FAT16 may carry
     b[510] = 0x55;
     b[511] = 0xaa;
+    put32(b, 39, 0x16161616);
     put_text(b, root, "STICK      ");
     b[root + 11] = 0x08;
     EXPECT_EQ(read_volume_label(reader_of(b)), "STICK");
+    EXPECT_EQ(read_volume_id(reader_of(b)).serial, 0x16161616u);
+}
+
+TEST(DiskVolumeLabel, SerialsComeFromTheBootSector)
+{
+    const VolumeId exfat = read_volume_id(reader_of(exfat_image(u"Backup")));
+    EXPECT_EQ(exfat.label, "Backup");
+    EXPECT_EQ(exfat.serial, 0x5eed1234u);
+    // No label still tells the drive apart.
+    const VolumeId unnamed = read_volume_id(reader_of(exfat_image(u"")));
+    EXPECT_EQ(unnamed.label, "");
+    EXPECT_EQ(unnamed.serial, 0x5eed1234u);
+    EXPECT_TRUE(unnamed.known());
+    const VolumeId fat = read_volume_id(reader_of(fat32_image("NO NAME    ", nullptr)));
+    EXPECT_EQ(fat.label, "");
+    EXPECT_EQ(fat.serial, 0xfa7032aau);
+}
+
+TEST(DiskVolumeLabel, Fat32LabelPastTheFirstCluster)
+{
+    // The root folder's first cluster (2) is full of files; its chain goes
+    // on to cluster 5, which holds the label.
+    Image b = fat32_image("NO NAME    ", nullptr);
+    constexpr std::size_t kCluster = 2048;
+    b.resize(kFat32Root + 4 * kCluster, 0);
+    for (std::size_t e = 0; e < kCluster; e += 32)
+    {
+        put_text(b, kFat32Root + e, "FILE    BIN");
+        b[kFat32Root + e + 11] = 0x20;
+    }
+    constexpr std::size_t kFat = 32 * 512;
+    put32(b, kFat + 2 * 4, 5);
+    put32(b, kFat + 5 * 4, 0x0fffffff);
+    const std::size_t next = kFat32Root + 3 * kCluster;
+    put_text(b, next, "LATE LABEL ");
+    b[next + 11] = 0x08;
+    EXPECT_EQ(read_volume_label(reader_of(b)), "LATE LABEL");
+}
+
+TEST(DiskVolumeLabel, ExfatLabelPastTheFirstCluster)
+{
+    Image b = exfat_image(u"");
+    constexpr std::size_t kCluster = 4096;
+    b.resize(kExfatRoot + 3 * kCluster, 0);
+    for (std::size_t e = 0; e < kCluster; e += 32)
+        b[kExfatRoot + e] = 0x85; // file entries
+    constexpr std::size_t kFat = 24 * 512;
+    put32(b, kFat + 4 * 4, 6);
+    put32(b, kFat + 6 * 4, 0xffffffff);
+    const std::size_t next = kExfatRoot + 2 * kCluster;
+    b[next] = 0x83;
+    b[next + 1] = 4;
+    for (std::size_t i = 0; i < 4; ++i)
+        put16(b, next + 2 + 2 * i, u"Late"[i]);
+    EXPECT_EQ(read_volume_label(reader_of(b)), "Late");
+}
+
+TEST(DiskVolumeLabel, LoopingChainStops)
+{
+    Image b = fat32_image("NO NAME    ", nullptr);
+    for (std::size_t e = 0; e < 2048; e += 32)
+    {
+        put_text(b, kFat32Root + e, "FILE    BIN");
+        b[kFat32Root + e + 11] = 0x20;
+    }
+    put32(b, 32 * 512 + 2 * 4, 2); // cluster 2 leads back to itself
+    int reads = 0;
+    EXPECT_EQ(read_volume_label(reader_of(b, &reads)), "");
+    // 64 KiB of 2 KiB clusters, each with its FAT entry, and the boot sector.
+    EXPECT_LE(reads, 2 * static_cast<int>(kMaxLabelScan / 2048) + 1);
 }
 
 TEST(DiskVolumeLabel, OtherFileSystemsHaveNone)
@@ -270,6 +344,31 @@ TEST(DiskVolumeLabel, ExfatThroughAlignedReader)
     EXPECT_EQ(read_volume_label(aligned_reader(reader_of(image), 4096)), "Backup T7");
 }
 
+TEST(DiskVolumeLabel, CacheBelongsToTheDriveWithItsSerial)
+{
+    Volume usb;
+    usb.spec = {"usb0", "USB 1", "/mnt/usb0", VolumeKind::usb, ""};
+    usb.has_space = true;
+    usb.space.total = 1000;
+    usb.serial = 0xaaaa;
+    CacheInfo info;
+    info.space.total = 1000;
+    info.volume_serial = 0xaaaa;
+    EXPECT_TRUE(cache_matches(usb, info));
+    // Another drive of the same capacity in the same port.
+    info.volume_serial = 0xbbbb;
+    EXPECT_FALSE(cache_matches(usb, info));
+    // A cache from before serials were kept: the capacity decides.
+    info.volume_serial = 0;
+    EXPECT_TRUE(cache_matches(usb, info));
+    info.space.total = 999;
+    EXPECT_FALSE(cache_matches(usb, info));
+    // Internal and M.2 belong to the console: their cache is always theirs.
+    Volume internal = usb;
+    internal.spec.kind = VolumeKind::internal;
+    EXPECT_TRUE(cache_matches(internal, info));
+}
+
 TEST(DiskVolumeLabel, FixtureUsbDriveHasLabel)
 {
     const auto fs = make_fixture_filesystem();
@@ -279,6 +378,7 @@ TEST(DiskVolumeLabel, FixtureUsbDriveHasLabel)
     ASSERT_EQ(volumes.size(), 2u);
     EXPECT_EQ(volumes[0].label, "");
     EXPECT_EQ(volumes[1].label, "BACKUP DRIVE");
+    EXPECT_NE(volumes[1].serial, 0u);
 }
 
 namespace
@@ -309,7 +409,7 @@ class GuardedFileSystem final : public FileSystem
     {
         return false;
     }
-    bool volume_label(const std::string &, std::string *out, std::string *note) const override
+    bool volume_id(const std::string &, VolumeId *out, std::string *note) const override
     {
         ++const_cast<GuardedFileSystem *>(this)->label_calls;
         if (!raised)
@@ -318,7 +418,8 @@ class GuardedFileSystem final : public FileSystem
             errno = EACCES;
             return false;
         }
-        *out = "MOVIES";
+        out->label = "MOVIES";
+        out->serial = 99;
         return true;
     }
 };

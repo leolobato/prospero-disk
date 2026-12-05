@@ -18,13 +18,31 @@ namespace hui::disk
 using ByteReader =
     std::function<bool(std::uint64_t offset, std::size_t size, std::vector<std::uint8_t> *out)>;
 
-// The volume label of an exFAT, FAT32 or FAT16 file system, as UTF-8 with
-// surrounding spaces trimmed: "" when the file system is none of these, has
-// no label, or its sectors can't be read. statfs has no label, so it is read
+// What tells one drive from another: the name a person gave it and the
+// serial number formatting wrote into its boot sector (renaming keeps it).
+struct VolumeId
+{
+    std::string label;        // "" when it has none
+    std::uint32_t serial = 0; // 0 when unknown
+    bool known() const
+    {
+        return serial != 0 || !label.empty();
+    }
+};
+
+// The label and serial of an exFAT, FAT32 or FAT16 file system, the label as
+// UTF-8 with surrounding spaces trimmed: empty when the file system is none
+// of these or its sectors can't be read. statfs has no label, so it is read
 // from the file system itself: exFAT keeps it only in the root folder, FAT in
 // the root folder and (often stale, "NO NAME") the boot sector. Reads the
-// boot sector and at most kMaxLabelScan bytes of the root folder.
-std::string read_volume_label(const ByteReader &read);
+// boot sector, the FAT sectors the root folder's chain needs, and at most
+// kMaxLabelScan bytes of the root folder.
+VolumeId read_volume_id(const ByteReader &read);
+
+inline std::string read_volume_label(const ByteReader &read)
+{
+    return read_volume_id(read).label;
+}
 
 inline constexpr std::size_t kMaxLabelScan = 64 * 1024;
 

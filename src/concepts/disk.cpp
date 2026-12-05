@@ -673,17 +673,14 @@ class Disk final : public app::Concept
     VolumeState volume_state(const dk::Volume &v) const
     {
         if (v.spec.kind == dk::VolumeKind::usb)
-            sys::log("[HUI] volume %s label \"%s\" (%s)", v.spec.path.c_str(), v.label.c_str(),
-                     v.label_note.c_str());
+            sys::log("[HUI] volume %s label \"%s\" serial %08x (%s)", v.spec.path.c_str(),
+                     v.label.c_str(), static_cast<unsigned>(v.serial), v.label_note.c_str());
         VolumeState state;
         state.volume = v;
         if (!env_.cache_dir.empty())
             state.cached =
                 dk::read_cache_info(dk::cache_path(env_.cache_dir, v.spec.key), &state.info);
-        // The cache is per port: a scan of another drive that was in this USB
-        // port is not this drive's. A different capacity gives it away.
-        if (state.cached && v.spec.kind == dk::VolumeKind::usb && v.has_space &&
-            state.info.space.total != v.space.total)
+        if (state.cached && !dk::cache_matches(v, state.info))
             state.cached = false;
         return state;
     }
@@ -956,6 +953,7 @@ class Disk final : public app::Concept
         info.scanned_at = wall_seconds();
         info.duration_ms = static_cast<std::uint64_t>(scanner_.duration() * 1000.0);
         info.unreadable = v.unreadable.size();
+        info.volume_serial = v.volume.serial;
         return info;
     }
 
@@ -2533,6 +2531,7 @@ class Disk final : public app::Concept
             ui::text(list, context_.fonts.semibold, "Partial", kMargin + tw + 99, 104, 22, kWarn,
                      gfx::Align::center);
         }
+        float mount_right = 1824.0f;
         if (v.volume.has_space)
         {
             draw_usage_bar(list, {1010, 82, 814, 12}, v.volume.space.used, v.volume.space.total,
@@ -2555,7 +2554,13 @@ class Disk final : public app::Concept
             }
             ui::text(list, context_.fonts.regular, usage, right, 128, 22, kMuted,
                      gfx::Align::right);
+            mount_right = right - context_.fonts.regular.measure(usage, 22) - 32.0f;
         }
+        // Where the volume is mounted, under the left end of the bar.
+        const ui::FontRef &regular = context_.fonts.regular;
+        ui::text(list, regular,
+                 regular.font->fit(v.volume.spec.path, 22, std::max(0.0f, mount_right - 1010.0f)),
+                 1010, 128, 22, kFaint);
         ui::text(list, context_.fonts.regular,
                  context_.fonts.regular.font->fit(breadcrumb(), 26, 860), kMargin, 166, 26, kMuted);
 

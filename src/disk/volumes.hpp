@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "disk/cache.hpp"
 #include "disk/collection.hpp"
 #include "disk/deleter.hpp"
 #include "disk/filesystem.hpp"
@@ -47,10 +48,17 @@ struct Volume
 {
     VolumeSpec spec;
     SpaceInfo space;
-    bool has_space = false; // statfs answered
-    std::string label;      // the drive's own name ("BACKUP"); "" when unknown
-    std::string label_note; // why there is no label, for the log
+    bool has_space = false;   // statfs answered
+    std::string label;        // the drive's own name ("BACKUP"); "" when unknown
+    std::uint32_t serial = 0; // from its boot sector; 0 when unknown
+    std::string label_note;   // why there is no label, for the log
 };
+
+// Whether a cache file describes the drive in the volume now. The cache is
+// per port: a scan of another drive that was in this USB port is not this
+// drive's. Its serial gives it away; a cache from before serials were kept,
+// or a drive with none, falls back on the capacity.
+bool cache_matches(const Volume &v, const CacheInfo &info);
 
 // The candidates on a console (PRD F1). Which are real is decided by
 // detect_volumes; /user is "Internal" until the mount spike (PRD 10.2) says
@@ -58,7 +66,7 @@ struct Volume
 std::vector<VolumeSpec> console_volume_specs();
 
 // Keeps the candidates whose folder can be listed, with their space and,
-// for USB drives, their label. A label refused to the app's user is read
+// for USB drives, their label and serial. A label refused to the app's user is read
 // again through privileged, so call it while no other thread writes files.
 std::vector<Volume> detect_volumes(const FileSystem &fs, const std::vector<VolumeSpec> &specs,
                                    const Privileged &privileged = {});

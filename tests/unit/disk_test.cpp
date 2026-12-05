@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Leonardo Lobato
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "core/save_file.hpp"
 #include "disk/cache.hpp"
 #include "disk/format.hpp"
 #include "disk/png.hpp"
@@ -329,11 +330,13 @@ TEST(DiskCache, RoundTripsAndRejectsDamage)
     info.scanned_at = 1794931200;
     info.duration_ms = 4321;
     info.unreadable = 1;
+    info.volume_serial = 0xcafe0042;
     const std::string bytes = encode_cache(info, *tree);
 
     CachedScan back;
     ASSERT_TRUE(decode_cache(bytes, &back));
     EXPECT_EQ(back.info.volume_key, "internal");
+    EXPECT_EQ(back.info.volume_serial, 0xcafe0042u);
     EXPECT_EQ(back.info.space.used, 602u);
     EXPECT_EQ(back.info.duration_ms, 4321u);
     EXPECT_EQ(back.tree->size(), tree->size());
@@ -345,7 +348,7 @@ TEST(DiskCache, RoundTripsAndRejectsDamage)
     flipped[bytes.size() / 2] ^= 0x40;
     EXPECT_FALSE(decode_cache(flipped, &back));
     std::string newer = bytes;
-    newer[4] = 2; // schema version
+    newer[4] = 3; // schema version
     EXPECT_FALSE(decode_cache(newer, &back));
     EXPECT_FALSE(decode_cache(bytes.substr(0, bytes.size() - 1), &back));
     EXPECT_FALSE(decode_cache("", &back));
@@ -358,6 +361,7 @@ TEST(DiskCache, RoundTripsAndRejectsDamage)
     ASSERT_TRUE(read_cache_info(cache_path(nested, "internal"), &header));
     EXPECT_EQ(header.scanned_at, info.scanned_at);
     EXPECT_EQ(header.volume_key, "internal");
+    EXPECT_EQ(header.volume_serial, 0xcafe0042u);
     CachedScan loaded;
     ASSERT_TRUE(load_cache(cache_path(nested, "internal"), &loaded));
     EXPECT_EQ(loaded.tree->size(), tree->size());
@@ -365,6 +369,43 @@ TEST(DiskCache, RoundTripsAndRejectsDamage)
     EXPECT_EQ(std::system(("rm -rf '" + std::string(dir) + "'").c_str()), 0);
 
     EXPECT_EQ(cache_path("/data/pd", "usb0"), "/data/pd/usb0.pdc");
+}
+
+// Caches written before the serial was kept still load, with no serial.
+TEST(DiskCache, ReadsVersionOneFiles)
+{
+    const auto fs = make_fixture_filesystem();
+    const auto tree = scan(*fs, kFixtureRoot);
+    ASSERT_TRUE(tree);
+    CacheInfo info;
+    info.volume_key = "usb0";
+    info.space = {825, 602, 223};
+    info.scanned_at = 1794931200;
+    info.volume_serial = 7;
+    std::string bytes = encode_cache(info, *tree);
+    // A version 1 file: the 80-byte header, then the rest, then its CRC.
+    std::string old = bytes.substr(0, 80) + bytes.substr(88, bytes.size() - 88 - 4);
+    old[4] = 1;
+    const std::uint32_t crc = hui::save::crc32(old);
+    old.append(reinterpret_cast<const char *>(&crc), 4);
+
+    CachedScan back;
+    ASSERT_TRUE(decode_cache(old, &back));
+    EXPECT_EQ(back.info.volume_key, "usb0");
+    EXPECT_EQ(back.info.volume_serial, 0u);
+    EXPECT_EQ(back.info.space.total, 825u);
+    EXPECT_EQ(back.tree->size(), tree->size());
+
+    char dir[] = "/tmp/pd-cache-XXXXXX";
+    ASSERT_NE(mkdtemp(dir), nullptr);
+    const std::string path = std::string(dir) + "/usb0.pdc";
+    ASSERT_EQ(hui::save::write_atomic(path, old), "");
+    CacheInfo header;
+    ASSERT_TRUE(read_cache_info(path, &header));
+    EXPECT_EQ(header.volume_key, "usb0");
+    EXPECT_EQ(header.volume_serial, 0u);
+    EXPECT_EQ(header.scanned_at, info.scanned_at);
+    EXPECT_EQ(std::system(("rm -rf '" + std::string(dir) + "'").c_str()), 0);
     EXPECT_EQ(cache_path("/c", "../x"), "/c/x.pdc");
 }
 

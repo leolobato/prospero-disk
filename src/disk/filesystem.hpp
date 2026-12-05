@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "disk/volume_label.hpp"
+
 #include <cerrno>
 #include <cstdint>
 #include <memory>
@@ -49,6 +51,13 @@ class FileSystem
     // Fills out with the entries of a directory, without "." and "..".
     // Returns false with an errno value when it cannot be read.
     virtual bool list(const std::string &path, std::vector<Entry> *out, int *error) const = 0;
+    // Whether a directory can be listed, without reading its entries: a USB
+    // drive with thousands of files at its root would hold up the frame.
+    virtual bool can_open(const std::string &path, int *error) const
+    {
+        std::vector<Entry> entries;
+        return list(path, &entries, error);
+    }
     // lstat of one path. On failure errno says why (EACCES when a folder on
     // the way may not be searched).
     virtual bool stat(const std::string &path, Entry *out) const = 0;
@@ -79,10 +88,11 @@ class FileSystem
         (void)out;
         return false;
     }
-    // The label of the drive mounted at path (disk/volume_label.hpp), read
-    // from its raw device. False with a reason in note when it can't be read;
-    // errno is then the reason open or read failed (EACCES: try raised).
-    virtual bool volume_label(const std::string &path, std::string *out, std::string *note) const
+    // The label and serial of the drive mounted at path
+    // (disk/volume_label.hpp), read from its raw device. False with a reason
+    // in note when neither can be read; errno is then the reason open or read
+    // failed (EACCES: try raised).
+    virtual bool volume_id(const std::string &path, VolumeId *out, std::string *note) const
     {
         (void)path;
         (void)out;

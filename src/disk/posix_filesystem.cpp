@@ -116,6 +116,18 @@ class PosixFileSystem final : public FileSystem
         return true;
     }
 
+    bool can_open(const std::string &path, int *error) const override
+    {
+        DIR *dir = opendir(path.c_str());
+        if (dir == nullptr)
+        {
+            *error = errno;
+            return false;
+        }
+        closedir(dir);
+        return true;
+    }
+
     bool stat(const std::string &path, Entry *out) const override
     {
         struct stat st
@@ -234,7 +246,7 @@ class PosixFileSystem final : public FileSystem
     // statfs names the device a drive is mounted from; the label is read from
     // the device's first sectors, read-only. A raw device takes only whole
     // sectors, so every read is rounded out to 4 KiB (a multiple of 512).
-    bool volume_label(const std::string &path, std::string *out, std::string *note) const override
+    bool volume_id(const std::string &path, VolumeId *out, std::string *note) const override
     {
 #if defined(__PROSPERO__)
         if (!allow_space_)
@@ -299,15 +311,15 @@ class PosixFileSystem final : public FileSystem
             bytes->resize(static_cast<std::size_t>(got));
             return true;
         };
-        *out = read_volume_label(aligned_reader(raw, 4096));
+        *out = read_volume_id(aligned_reader(raw, 4096));
         close(fd);
         if (read_error != 0)
             *note += ", read errno " + std::to_string(read_error);
-        else if (out->empty())
-            *note += ", no label";
+        else if (!out->known())
+            *note += ", no label or serial";
         // A refused read is asked again raised, as a refused open is.
-        errno = out->empty() ? read_error : 0;
-        return !out->empty();
+        errno = out->known() ? 0 : read_error;
+        return out->known();
 #else
         // On a PC the volumes are plain folders.
         (void)path;

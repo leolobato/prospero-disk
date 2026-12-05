@@ -217,7 +217,7 @@ class FixtureFileSystem final : public FileSystem
     }
 
     // The fixture's USB drive has a name, so the preview shows one.
-    bool volume_label(const std::string &path, std::string *out, std::string *note) const override
+    bool volume_id(const std::string &path, VolumeId *out, std::string *note) const override
     {
         errno = 0;
         if (path != kFixtureUsbRoot)
@@ -225,7 +225,8 @@ class FixtureFileSystem final : public FileSystem
             *note = "no label";
             return false;
         }
-        *out = "BACKUP DRIVE";
+        out->label = "BACKUP DRIVE";
+        out->serial = 0x1a2b3c4d;
         return true;
     }
 
